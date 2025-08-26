@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mini-Craft</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Press Start 2P', monospace;
+            background-color: #333;
+            color: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        canvas {
+            display: block;
+        }
+        .ui {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 10;
+            pointer-events: none;
+        }
+        .crosshair {
+            width: 2px;
+            height: 2px;
+            background-color: white;
+        }
+        .inventory {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+            background-color: rgba(0, 0, 0, 0.5);
+            padding: 10px;
+            border-radius: 10px;
+            pointer-events: auto;
+        }
+        .block-select {
+            width: 50px;
+            height: 50px;
+            border: 2px solid white;
+            cursor: pointer;
+            box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);
+            border-radius: 5px;
+            transition: transform 0.1s ease-in-out;
+        }
+        .block-select:hover {
+            transform: scale(1.1);
+        }
+        .block-select.selected {
+            border-color: yellow;
+            box-shadow: 0 0 15px yellow;
+        }
+        .block-select.grass { background-color: #388E3C; }
+        .block-select.dirt { background-color: #795548; }
+        .block-select.stone { background-color: #757575; }
+
+        .message-box {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: rgba(0, 0, 0, 0.8);
+            padding: 20px;
+            border-radius: 10px;
+            text-align: center;
+            font-size: 16px;
+            z-index: 20;
+            box-shadow: 0 0 20px rgba(255, 255, 255, 0.3);
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <!-- The canvas where the 3D world will be rendered -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- UI elements for the game -->
+    <div class="ui">
+        <!-- Crosshair in the center of the screen -->
+        <div class="crosshair"></div>
+    </div>
+
+    <!-- Inventory for selecting blocks -->
+    <div class="inventory" id="inventory">
+        <div class="block-select grass selected" data-block="grass"></div>
+        <div class="block-select dirt" data-block="dirt"></div>
+        <div class="block-select stone" data-block="stone"></div>
+    </div>
+
+    <!-- Instructions message box -->
+    <div class="message-box" id="message-box">
+        <h1>Mini-Craft</h1>
+        <p>Click to start the game.</p>
+        <p>W, A, S, D to move</p>
+        <p>Space to jump</p>
+        <p>Mouse to look</p>
+        <p>Left Click to break block</p>
+        <p>Right Click to place block</p>
+        <p>1, 2, 3 to switch blocks</p>
+        <p>Press ESC to exit</p>
+        <p style="font-size: 10px; margin-top: 20px;">*Physics courtesy of Cannon.js*</p>
+    </div>
+
+    <!-- Three.js library from CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Cannon.js library for physics from CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+
+    <script>
+        window.onload = function() {
+            // --- Global Variables ---
+            const canvas = document.getElementById('gameCanvas');
+            const messageBox = document.getElementById('message-box');
+            const inventory = document.getElementById('inventory');
+
+            let scene, camera, renderer;
+            let world; // Cannon.js physics world
+            let playerBody; // Cannon.js body for the player
+            let playerMesh; // Three.js mesh for the player (for visualization)
+            let isLocked = false;
+
+            const boxes = []; // Array to store all blocks (Three.js meshes)
+            const bodies = []; // Array to store all block physics bodies (Cannon.js)
+
+            const keys = {};
+            const mouse = { x: 0, y: 0 };
+            const playerSpeed = 5;
+            const playerJumpHeight = 10;
+            let selectedBlockType = 'grass';
+            const blockColors = {
+                grass: 0x388E3C,
+                dirt: 0x795548,
+                stone: 0x757575
+            };
+
+            const boxSize = 1;
+
+            // --- Initialization ---
+            function init() {
+                // Set up scene, camera, and renderer
+                scene = new THREE.Scene();
+                scene.background = new THREE.Color(0x87CEEB); // Sky blue background
+                camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+                camera.position.set(0, 5, 0);
+
+                renderer = new THREE.WebGLRenderer({ canvas: canvas });
+                renderer.setSize(window.innerWidth, window.innerHeight);
+                renderer.shadowMap.enabled = true;
+                renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+                // Set up physics world
+                world = new CANNON.World();
+                world.gravity.set(0, -9.82, 0);
+                world.broadphase = new CANNON.NaiveBroadphase();
+
+                // Add lights
+                const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+                scene.add(ambientLight);
+                const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+                directionalLight.position.set(10, 20, 10);
+                directionalLight.castShadow = true;
+                directionalLight.shadow.mapSize.width = 1024;
+                directionalLight.shadow.mapSize.height = 1024;
+                scene.add(directionalLight);
+
+                // Create the ground plane
+                createGround();
+
+                // Create initial blocks
+                createInitialBlocks();
+
+                // Create player
+                createPlayer();
+
+                // Set up event listeners
+                setupEventListeners();
+
+                // Start the animation loop
+                animate();
+            }
+
+            // --- Game Object Creation ---
+            function createGround() {
+                const groundShape = new CANNON.Plane();
+                const groundBody = new CANNON.Body({ mass: 0 }); // Mass 0 makes it static
+                groundBody.addShape(groundShape);
+                groundBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), -Math.PI / 2); // Rotate to be flat
+                world.addBody(groundBody);
+
+                const groundGeometry = new THREE.PlaneGeometry(100, 100);
+                const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x388E3C });
+                const groundMesh = new THREE.Mesh(groundGeometry, groundMaterial);
+                groundMesh.rotation.x = -Math.PI / 2;
+                groundMesh.receiveShadow = true;
+                scene.add(groundMesh);
+            }
+
+            function createBlock(x, y, z, type) {
+                const material = new THREE.MeshStandardMaterial({ color: blockColors[type] });
+                const geometry = new THREE.BoxGeometry(boxSize, boxSize, boxSize);
+                const mesh = new THREE.Mesh(geometry, material);
+                mesh.position.set(x, y, z);
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+                scene.add(mesh);
+                boxes.push(mesh);
+
+                const shape = new CANNON.Box(new CANNON.Vec3(boxSize / 2, boxSize / 2, boxSize / 2));
+                const body = new CANNON.Body({ mass: 0 });
+                body.addShape(shape);
+                body.position.set(x, y, z);
+                world.addBody(body);
+                bodies.push(body);
+            }
+
+            function createInitialBlocks() {
+                // Create a small island of blocks
+                for (let x = -5; x <= 5; x++) {
+                    for (let z = -5; z <= 5; z++) {
+                        createBlock(x, -0.5, z, 'grass');
+                    }
+                }
+                createBlock(0, 0.5, 0, 'dirt');
+                createBlock(0, 1.5, 0, 'stone');
+            }
+
+            function createPlayer() {
+                // Create a visible mesh for the player (optional, for debugging)
+                const playerGeo = new THREE.BoxGeometry(1, 2, 1);
+                const playerMat = new THREE.MeshBasicMaterial({ color: 0xff0000, wireframe: true });
+                playerMesh = new THREE.Mesh(playerGeo, playerMat);
+                playerMesh.visible = false; // Hide the mesh
+                scene.add(playerMesh);
+
+                // Create physics body for the player
+                const playerShape = new CANNON.Box(new CANNON.Vec3(0.5, 1, 0.5));
+                playerBody = new CANNON.Body({ mass: 70, shape: playerShape });
+                playerBody.position.set(0, 5, 0);
+                playerBody.fixedRotation = true;
+                world.addBody(playerBody);
+            }
+
+            // --- Game Logic ---
+            function updatePhysics(deltaTime) {
+                // Check if the player is on the ground
+                let onGround = false;
+                const contactNormal = new CANNON.Vec3();
+                const upAxis = new CANNON.Vec3(0, 1, 0);
+                for (let i = 0; i < world.contacts.length; i++) {
+                    const c = world.contacts[i];
+                    if (c.bi === playerBody || c.bj === playerBody) {
+                        if (c.bi === playerBody) {
+                            c.ni.negate(contactNormal);
+                        } else {
+                            contactNormal.copy(c.ni);
+                        }
+                        if (contactNormal.dot(upAxis) > 0.5) {
+                            onGround = true;
+                        }
+                    }
+                }
+
+                // Player movement logic
+                const inputVelocity = new CANNON.Vec3();
+                const forward = new THREE.Vector3();
+                const right = new THREE.Vector3();
+                
+                camera.getWorldDirection(forward);
+                forward.y = 0;
+                forward.normalize();
+                
+                right.crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+
+                if (keys['w']) inputVelocity.vadd(forward.multiplyScalar(playerSpeed), inputVelocity);
+                if (keys['s']) inputVelocity.vadd(forward.multiplyScalar(-playerSpeed), inputVelocity);
+                if (keys['a']) inputVelocity.vadd(right.multiplyScalar(-playerSpeed), inputVelocity);
+                if (keys['d']) inputVelocity.vadd(right.multiplyScalar(playerSpeed), inputVelocity);
+
+                // Set player velocity, maintaining vertical velocity
+                const currentVelocity = playerBody.velocity;
+                playerBody.velocity.set(inputVelocity.x, currentVelocity.y, inputVelocity.z);
+
+                // Jump logic
+                if (keys[' ']) {
+                    if (onGround) {
+                        playerBody.velocity.y = playerJumpHeight;
+                    }
+                }
+
+                // Update physics world
+                world.step(1 / 60, deltaTime);
+
+                // Sync Three.js camera with Cannon.js player body
+                camera.position.copy(playerBody.position);
+                playerMesh.position.copy(playerBody.position);
+            }
+
+            function placeBlock(hitPoint, faceNormal) {
+                // Calculate the position for the new block
+                const newPos = new THREE.Vector3().addVectors(hitPoint, faceNormal);
+                const blockX = Math.round(newPos.x);
+                const blockY = Math.round(newPos.y);
+                const blockZ = Math.round(newPos.z);
+                
+                // Check if a block already exists at this location
+                let exists = false;
+                for (let i = 0; i < boxes.length; i++) {
+                    if (boxes[i].position.equals(new THREE.Vector3(blockX, blockY, blockZ))) {
+                        exists = true;
+                        break;
+                    }
+                }
+
+                if (!exists) {
+                    createBlock(blockX, blockY, blockZ, selectedBlockType);
+                }
+            }
+            
+            function breakBlock(hitObject) {
+                // Find the index of the hit object in our arrays
+                const index = boxes.indexOf(hitObject);
+                if (index > -1) {
+                    // Remove the Three.js mesh from the scene
+                    scene.remove(boxes[index]);
+                    boxes.splice(index, 1);
+                    
+                    // Remove the Cannon.js body from the world
+                    world.remove(bodies[index]);
+                    bodies.splice(index, 1);
+                }
+            }
+
+            // --- Event Handling ---
+            function setupEventListeners() {
+                // Pointer Lock API for camera control
+                canvas.addEventListener('click', () => {
+                    canvas.requestPointerLock();
+                });
+
+                document.addEventListener('pointerlockchange', () => {
+                    isLocked = document.pointerLockElement === canvas;
+                    if (isLocked) {
+                        messageBox.style.display = 'none';
+                        inventory.style.pointerEvents = 'auto';
+                    } else {
+                        messageBox.style.display = 'flex';
+                        inventory.style.pointerEvents = 'none';
+                    }
+                });
+
+                // Mouse movement for camera rotation
+                document.addEventListener('mousemove', (event) => {
+                    if (isLocked) {
+                        const movementX = event.movementX || event.mozMovementX || event.webkitMovementX || 0;
+                        const movementY = event.movementY || event.mozMovementY || event.webkitMovementY || 0;
+
+                        // Rotate camera
+                        camera.rotation.y -= movementX * 0.002;
+                        camera.rotation.x -= movementY * 0.002;
+
+                        // Clamp vertical rotation to prevent flipping
+                        camera.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, camera.rotation.x));
+                    }
+                });
+
+                // Key presses
+                document.addEventListener('keydown', (event) => {
+                    keys[event.key.toLowerCase()] = true;
+                    // Block switching
+                    if (event.key === '1') selectBlock('grass');
+                    if (event.key === '2') selectBlock('dirt');
+                    if (event.key === '3') selectBlock('stone');
+                });
+                document.addEventListener('keyup', (event) => {
+                    keys[event.key.toLowerCase()] = false;
+                });
+
+                // Mouse clicks for block interaction
+                document.addEventListener('mousedown', (event) => {
+                    if (isLocked) {
+                        const raycaster = new THREE.Raycaster();
+                        const center = new THREE.Vector2(0, 0); // Raycast from the center of the screen
+                        raycaster.setFromCamera(center, camera);
+
+                        const intersects = raycaster.intersectObjects(boxes);
+
+                        if (intersects.length > 0) {
+                            const intersect = intersects[0];
+                            if (event.button === 0) { // Left click (break block)
+                                breakBlock(intersect.object);
+                            } else if (event.button === 2) { // Right click (place block)
+                                placeBlock(intersect.point, intersect.face.normal);
+                            }
+                        } else if (event.button === 2) {
+                             // Place a block in the air
+                             const rayOrigin = camera.position;
+                             const rayDirection = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+                             const rayDistance = 5;
+                             const newPos = new THREE.Vector3().addVectors(rayOrigin, rayDirection.multiplyScalar(rayDistance));
+                             const blockX = Math.round(newPos.x);
+                             const blockY = Math.round(newPos.y);
+                             const blockZ = Math.round(newPos.z);
+                             createBlock(blockX, blockY, blockZ, selectedBlockType);
+                        }
+                    }
+                });
+                
+                // Prevent right-click context menu
+                document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+                // Inventory selection
+                inventory.addEventListener('click', (event) => {
+                    const blockType = event.target.dataset.block;
+                    if (blockType) {
+                        selectBlock(blockType);
+                    }
+                });
+            }
+            
+            function selectBlock(type) {
+                const blockTypes = ['grass', 'dirt', 'stone'];
+                if (blockTypes.includes(type)) {
+                    selectedBlockType = type;
+                    const blocks = document.querySelectorAll('.block-select');
+                    blocks.forEach(block => block.classList.remove('selected'));
+                    document.querySelector(`.block-select.${type}`).classList.add('selected');
+                }
+            }
+
+            // --- Animation Loop ---
+            let lastTime = 0;
+            function animate(time) {
+                const deltaTime = time - lastTime;
+                lastTime = time;
+
+                requestAnimationFrame(animate);
+
+                if (isLocked) {
+                    updatePhysics(deltaTime);
+                }
+
+                // Update block meshes to match their physics bodies
+                for (let i = 0; i < bodies.length; i++) {
+                    if (bodies[i] && boxes[i]) {
+                        boxes[i].position.copy(bodies[i].position);
+                        boxes[i].quaternion.copy(bodies[i].quaternion);
+                    }
+                }
+
+                renderer.render(scene, camera);
+            }
+
+            // --- Start the game ---
+            init();
+
+            // Resize handler
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        };
+    </script>
+</body>
+</html>
